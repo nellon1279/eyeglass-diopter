@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <title>나만의 도수 측정 프로그램</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: #fff; color: #222; font-family: Arial, "Apple SD Gothic Neo", sans-serif; }
+    body { min-height: 100svh; }
+    #app { min-height: 100svh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 12px; }
+    #screenImage { display: block; width: 100%; max-width: 900px; max-height: 88svh; object-fit: contain; cursor: pointer; }
+    .camera-page { width: 100%; max-width: 640px; text-align: center; }
+    video { display: block; width: 100%; max-height: 65svh; background: #111; border-radius: 14px; object-fit: contain; }
+    button { margin-top: 16px; border: 0; border-radius: 12px; padding: 15px 24px; background: #a8e6cf; color: #18372c; font-size: 18px; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: wait; }
+    .hint { color: #666; line-height: 1.55; font-size: 14px; }
+    #status { min-height: 28px; margin-top: 12px; font-weight: 700; }
+    .result-page { width: 100%; max-width: 620px; text-align: center; }
+    .result-art { position: relative; width: 100%; }
+    .result-art img { display: block; width: 100%; height: auto; }
+    .diopter-text { position: absolute; left: 72%; top: 55%; width: 26%; text-align: left; font-weight: 800; font-size: clamp(12px, 3vw, 22px); color: #111; white-space: nowrap; }
+    .result-info { padding: 8px 12px 18px; line-height: 1.6; }
+    .result-info h2 { margin: 8px 0; font-size: 21px; }
+    .result-info p { margin: 7px 0; }
+    .small-note { color: #666; font-size: 12px; }
+    .error { color: #a32626; }
+  </style>
+</head>
+<body>
+<div id="app">
+  <img id="screenImage" src="/static/screen1.png" alt="나만의 도수 측정 프로그램 시작 화면" onclick="nextScreen()">
+</div>
+<script>
+const app = document.getElementById("app");
+const screens = ["/static/screen1.png", "/static/screen2.png", "/static/screen3.png"];
+let screenNumber = 0;
+let cameraStream = null;
+
+function nextScreen() {
+  screenNumber += 1;
+  if (screenNumber < screens.length) {
+    const image = document.getElementById("screenImage");
+    image.src = screens[screenNumber];
+    image.alt = `프로그램 안내 화면 ${screenNumber + 1}`;
+    return;
+  }
+  openCamera();
+}
+
+async function openCamera() {
+  app.innerHTML = '<div class="camera-page"><p>카메라를 준비하고 있어요.</p></div>';
+  try {
+    cameraStream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }
+    });
+    app.innerHTML = `
+      <div class="camera-page">
+        <video id="camera" autoplay muted playsinline></video>
+        <p class="hint">물체와 안경의 위치를 유지하면서 안경을 천천히 돌려 주세요.</p>
+        <div id="status">촬영 준비 완료</div>
+        <button id="startButton" onclick="startCapture()">20초 촬영 시작</button>
+      </div>`;
+    const video = document.getElementById("camera");
+    video.srcObject = cameraStream;
+    await video.play();
+  } catch (error) {
+    app.innerHTML = '<div class="camera-page"><p>카메라를 켤 수 없습니다.</p><p class="hint">브라우저의 카메라 권한을 허용하고 HTTPS 주소로 접속했는지 확인해 주세요.</p><button onclick="location.reload()">다시 시작</button></div>';
+  }
+}
+
+function wait(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function captureFrame(video) {
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(1, 960 / video.videoWidth);
+  canvas.width = Math.round(video.videoWidth * scale);
+  canvas.height = Math.round(video.videoHeight * scale);
+  const context = canvas.getContext("2d");
+  context.drawImage(video, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("사진을 만들지 못했습니다.")), "image/jpeg", 0.78);
+  });
+}
+
+async function startCapture() {
+  const button = document.getElementById("startButton");
+  const status = document.getElementById("status");
+  const video = document.getElementById("camera");
+  button.disabled = true;
+  const frames = [];
+  const captureAt = new Set([0, 4, 8, 12, 16, 19]);
+  try {
+    for (let second = 0; second < 20; second++) {
+      status.textContent = `촬영 중... ${20 - second}초 남음`;
+      if (captureAt.has(second)) frames.push(await captureFrame(video));
+      await wait(1000);
+    }
+    status.textContent = "AI가 사진을 분석하고 있어요.";
+    cameraStream?.getTracks().forEach(track => track.stop());
+    cameraStream = null;
+
+    const data = new FormData();
+    frames.forEach((frame, index) => data.append("images", frame, `frame_${index + 1}.jpg`));
+    const response = await fetch("/analyze", { method: "POST", body: data });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "분석에 실패했습니다.");
+    showResult(result);
+  } catch (error) {
+    cameraStream?.getTracks().forEach(track => track.stop());
+    cameraStream = null;
+    app.innerHTML = `<div class="camera-page"><p class="error">${escapeHtml(error.message)}</p><button onclick="location.reload()">다시 시작</button></div>`;
+  }
+}
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, char => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"}[char]));
+}
+
+function showResult(result) {
+  const lens = result.lens_type;
+  if (lens !== "convex" && lens !== "concave") {
+    app.innerHTML = `
+      <div class="result-page">
+        <h2>렌즈 종류를 판단하기 어려워요.</h2>
+        <p>${escapeHtml(result.observations)}</p>
+        <p class="small-note">촬영 조건을 확인한 뒤 다시 시도해 주세요.</p>
+        <button onclick="location.reload()">다시 시작</button>
+      </div>`;
+    return;
+  }
+
+  const isConvex = lens === "convex";
+  const image = isConvex ? "/static/convex_result.png" : "/static/concave_result.png";
+  const label = isConvex ? "볼록렌즈" : "오목렌즈";
+  const confidence = { low: "낮음", medium: "보통", high: "높음" }[result.confidence] || "확인 필요";
+  app.innerHTML = `
+    <div class="result-page">
+      <div class="result-art">
+        <img src="${image}" alt="${label} 결과 화면">
+        <div class="diopter-text">측정 불가</div>
+      </div>
+      <div class="result-info">
+        <h2>AI 판단: ${label}</h2>
+        <p>판단 신뢰도: ${confidence}</p>
+        <p>${escapeHtml(result.observations)}</p>
+        <p class="small-note">이 결과는 사진을 바탕으로 한 렌즈 종류의 실험용 분류입니다. 실제 안경 도수 측정값이 아닙니다.</p>
+        <button onclick="location.reload()">처음부터 다시 하기</button>
+      </div>
+    </div>`;
+}
+</script>
+</body>
+</html>
